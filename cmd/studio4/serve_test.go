@@ -1,0 +1,141 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const testTimeout = 5 * time.Second
+
+func TestShutdownEndsStream(t *testing.T) {
+	url, signals, result := serveForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ready\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+
+	body := requestBody(t, url)
+	signals <- os.Interrupt
+	if got, err := io.ReadAll(body); err != nil || string(got) != "ready\n" {
+		t.Fatalf("ストリームの終端 = %q, %v", got, err)
+	}
+	checkShutdown(t, result, false)
+}
+
+func TestShutdownFinishesActiveResponse(t *testing.T) {
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	url, signals, result := serveForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(ready)
+		<-release
+		_, _ = io.WriteString(w, "complete\n")
+	})
+
+	body := requestBody(t, url)
+	signals <- syscall.SIGTERM
+	await(t, ready)
+	release <- struct{}{}
+	if got, err := io.ReadAll(body); err != nil || string(got) != "complete\n" {
+		t.Fatalf("処理中のレスポンス = %q, %v", got, err)
+	}
+	checkShutdown(t, result, false)
+}
+
+func TestSecondSignalForcesShutdown(t *testing.T) {
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	url, signals, result := serveForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(canceled)
+		<-release
+	})
+
+	body := requestBody(t, url)
+	signals <- os.Interrupt
+	await(t, canceled)
+	select {
+	case outcome := <-result:
+		t.Fatalf("最初のシグナル後に処理中のハンドラがある状態でサーバが終了しました: %+v", outcome)
+	case <-time.After(150 * time.Millisecond):
+	}
+	signals <- syscall.SIGTERM
+	checkShutdown(t, result, true)
+	if _, err := io.ReadAll(body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("強制シャットダウン時の読み取り = %v, 途中で切れたレスポンスを期待しました", err)
+	}
+}
+
+type shutdownResult struct {
+	err      error
+	stopped  bool
+	cleanups int
+}
+
+func serveForTest(t *testing.T, handler http.HandlerFunc) (string, chan<- os.Signal, <-chan shutdownResult) {
+	t.Helper()
+	listener := listenForTest(t)
+	signals := make(chan os.Signal, 2)
+	result := make(chan shutdownResult, 1)
+	go func() {
+		var outcome shutdownResult
+		outcome.err = serve(listener, handler, signals, func() {
+			outcome.stopped = true
+		}, func() {
+			outcome.cleanups++
+		}, log.New(io.Discard, "", 0))
+		result <- outcome
+	}()
+	t.Cleanup(func() {
+		select {
+		case signals <- os.Interrupt:
+		default:
+		}
+		select {
+		case signals <- os.Interrupt:
+		default:
+		}
+	})
+	return "http://" + listener.Addr().String() + "/", signals, result
+}
+
+func requestBody(t *testing.T, url string) io.ReadCloser {
+	t.Helper()
+	client := &http.Client{Timeout: testTimeout}
+	response, err := client.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+	return response.Body
+}
+
+func checkShutdown(t *testing.T, result <-chan shutdownResult, forced bool) {
+	t.Helper()
+	outcome := await(t, result)
+	if (outcome.err != nil) != forced || outcome.stopped != forced || outcome.cleanups != 1 {
+		t.Fatalf("シャットダウン (forced = %t) の結果 = %+v, 1 回の後片付けと強制時のみのシグナル処理停止を期待しました", forced, outcome)
+	}
+}
+
+func await[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(testTimeout):
+		t.Fatal("サーバの待機がタイムアウトしました")
+		var zero T
+		return zero
+	}
+}
