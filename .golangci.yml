@@ -1,0 +1,6 @@
+version: "2" # yamaoki-lint:ignore
+
+issues:
+  # グループごとに省略せず, すべての診断結果を表示する.
+  max-issues-per-linter: 0
+  max-same-issues: 0

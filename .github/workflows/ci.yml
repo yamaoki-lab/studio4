@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            race: -race
+          # Jetson 向けビルドのターゲット環境に合わせる.
+          - os: ubuntu-22.04-arm
+            race: ""
+          - os: macos-latest
+            race: ""
+          - os: windows-latest
+            race: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod # yamaoki-lint:ignore
+          cache-dependency-path: tools/golangci-lint/go.sum
+      - name: gofmt
+        if: matrix.os == 'ubuntu-26.04'
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            printf 'gofmt が必要なファイル:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - run: go build ./...
+      - run: go vet ./...
+      - name: golangci-lint cache
+        if: matrix.os == 'ubuntu-26.04'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'tools/golangci-lint/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            golangci-lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'tools/golangci-lint/go.sum') }}-
+      - name: golangci-lint (linux)
+        if: matrix.os == 'ubuntu-26.04'
+        run: go tool -modfile=tools/golangci-lint/go.mod golangci-lint run
+      - name: golangci-lint (windows)
+        if: matrix.os == 'ubuntu-26.04'
+        # ランナー向けに linter をビルドし, 解析時のターゲットを Windows にする.
+        run: |
+          linter=$(go tool -modfile=tools/golangci-lint/go.mod -n golangci-lint)
+          GOOS=windows "$linter" run
+      - run: go test ${{ matrix.race }} ./...
