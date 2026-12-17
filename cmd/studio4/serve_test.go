@@ -4,8 +4,11 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -50,6 +53,34 @@ func TestShutdownFinishesActiveResponse(t *testing.T) {
 	checkShutdown(t, result, false)
 }
 
+func TestCleanupWaitsForActiveResponse(t *testing.T) {
+	listener := &closeNotifyListener{Listener: listenForTest(t), closed: make(chan struct{})}
+	var finished atomic.Bool
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		// Shutdown は最初にリスナを閉じるため, Shutdown より前に実行される cleanup から見ると, このハンドラは必ず未完了の状態である.
+		<-listener.closed
+		finished.Store(true)
+	})
+	signals := make(chan os.Signal, 2)
+	cleanedAfterResponse := make(chan bool, 1)
+	result := make(chan error, 1)
+	go func() {
+		result <- serve(listener, handler, signals, func() {}, func() {
+			cleanedAfterResponse <- finished.Load()
+		}, log.New(io.Discard, "", 0))
+	}()
+
+	requestBody(t, "http://"+listener.Addr().String()+"/")
+	signals <- os.Interrupt
+	if !await(t, cleanedAfterResponse) {
+		t.Error("処理中のレスポンスが完了する前に cleanup が実行されました")
+	}
+	if err := await(t, result); err != nil {
+		t.Errorf("serve = %v, want nil", err)
+	}
+}
+
 func TestSecondSignalForcesShutdown(t *testing.T) {
 	canceled := make(chan struct{})
 	release := make(chan struct{})
@@ -74,6 +105,17 @@ func TestSecondSignalForcesShutdown(t *testing.T) {
 	if _, err := io.ReadAll(body); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("強制シャットダウン時の読み取り = %v, 途中で切れたレスポンスを期待しました", err)
 	}
+}
+
+type closeNotifyListener struct {
+	net.Listener
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (l *closeNotifyListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return l.Listener.Close()
 }
 
 type shutdownResult struct {
