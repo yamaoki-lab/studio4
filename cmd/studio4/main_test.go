@@ -7,10 +7,12 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestDefaultListen(t *testing.T) {
@@ -22,10 +24,14 @@ func TestDefaultListen(t *testing.T) {
 
 func TestRunOccupiedPort(t *testing.T) {
 	listener := listenForTest(t)
-	err := run(listener.Addr().String(), io.Discard, log.New(io.Discard, "", 0))
+	dataDir := filepath.Join(t.TempDir(), "data")
+	err := run(listener.Addr().String(), dataDir, io.Discard, log.New(io.Discard, "", 0), make(chan os.Signal, 2))
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "listen" {
 		t.Fatalf("使用中ポートでの実行 = %v, 待受エラーを期待しました", err)
+	}
+	if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("待ち受けに失敗した後のデータディレクトリの状態が %v でした. 期待値は存在しないことです", err)
 	}
 }
 
@@ -37,9 +43,11 @@ func TestRunServesUntilSignal(t *testing.T) {
 			signal.Notify(guard, sig)
 			defer signal.Stop(guard)
 
-			output := make(chanWriter, 2)
-			result := make(chan error, 1)
-			go func() { result <- run("127.0.0.1:0", output, log.New(io.Discard, "", 0)) }()
+			dataDir := t.TempDir()
+			output, signals, result := runForTest(t, "127.0.0.1:0", dataDir)
+			if got := await(t, output); got != "データディレクトリ: "+dataDir+"\n" {
+				t.Fatalf("データディレクトリの出力が %q でした", got)
+			}
 			for range 2 {
 				url, _, _ := strings.Cut(await(t, output), " ")
 				body, err := io.ReadAll(requestBody(t, url))
@@ -49,15 +57,16 @@ func TestRunServesUntilSignal(t *testing.T) {
 			}
 
 			if runtime.GOOS == "windows" {
-				// Windows ではこれらのシグナルをプロセスに送れないため, テストプロセスが終了するまでサーバは動作し続ける.
-				return
-			}
-			process, err := os.FindProcess(os.Getpid())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := process.Signal(sig); err != nil {
-				t.Fatal(err)
+				// Windows ではこれらのシグナルをテストプロセスに送信できない.
+				signals <- sig
+			} else {
+				process, err := os.FindProcess(os.Getpid())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := process.Signal(sig); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := await(t, result); err != nil {
 				t.Fatalf("%v の後の run = %v, want nil", sig, err)
@@ -82,4 +91,36 @@ func listenForTest(t *testing.T) net.Listener {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	return listener
+}
+
+// runForTest は Windows でも操作できるシグナルチャネルを使って run を起動する.
+func runForTest(t *testing.T, address, dataDir string) (chanWriter, chan<- os.Signal, <-chan error) {
+	t.Helper()
+	output := make(chanWriter, 3)
+	signals := make(chan os.Signal, 2)
+	result := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result <- run(address, dataDir, output, log.New(io.Discard, "", 0), signals)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		for range 2 {
+			select {
+			case signals <- os.Interrupt:
+			default:
+			}
+		}
+		select {
+		case <-done:
+		case <-time.After(testTimeout):
+			t.Error("テストの後処理中に run が停止しませんでした")
+		}
+	})
+	return output, signals, result
 }

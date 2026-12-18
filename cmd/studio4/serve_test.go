@@ -7,14 +7,18 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/yamaoki-lab/lyell/server"
 )
 
-const testTimeout = 5 * time.Second
+// 新しい SQLite データベースを開く処理は, 低速なディスクでは数秒かかることがある.
+const testTimeout = 30 * time.Second
 
 func TestShutdownEndsStream(t *testing.T) {
 	url, signals, result := serveForTest(t, func(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +58,14 @@ func TestShutdownFinishesActiveResponse(t *testing.T) {
 }
 
 func TestCleanupWaitsForActiveResponse(t *testing.T) {
+	dir := t.TempDir()
+	cfg := server.Config{DBPath: filepath.Join(dir, "lyell.db"), BlobDir: filepath.Join(dir, "blobs")}
+	srv, err := server.Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLyell := sync.OnceValue(srv.Close)
+	t.Cleanup(func() { _ = closeLyell() })
 	listener := &closeNotifyListener{Listener: listenForTest(t), closed: make(chan struct{})}
 	var finished atomic.Bool
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,8 +78,9 @@ func TestCleanupWaitsForActiveResponse(t *testing.T) {
 	cleanedAfterResponse := make(chan bool, 1)
 	result := make(chan error, 1)
 	go func() {
-		result <- serve(listener, handler, signals, func() {}, func() {
+		result <- serve(listener, handler, signals, func() {}, func() error {
 			cleanedAfterResponse <- finished.Load()
+			return closeLyell()
 		}, log.New(io.Discard, "", 0))
 	}()
 
@@ -77,7 +90,14 @@ func TestCleanupWaitsForActiveResponse(t *testing.T) {
 		t.Error("処理中のレスポンスが完了する前に cleanup が実行されました")
 	}
 	if err := await(t, result); err != nil {
-		t.Errorf("serve = %v, want nil", err)
+		t.Fatalf("serve = %v, want nil", err)
+	}
+	reopened, err := server.Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Lyell を開き直せませんでした: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -133,8 +153,9 @@ func serveForTest(t *testing.T, handler http.HandlerFunc) (string, chan<- os.Sig
 		var outcome shutdownResult
 		outcome.err = serve(listener, handler, signals, func() {
 			outcome.stopped = true
-		}, func() {
+		}, func() error {
 			outcome.cleanups++
+			return nil
 		}, log.New(io.Discard, "", 0))
 		result <- outcome
 	}()
@@ -165,8 +186,12 @@ func requestBody(t *testing.T, url string) io.ReadCloser {
 func checkShutdown(t *testing.T, result <-chan shutdownResult, forced bool) {
 	t.Helper()
 	outcome := await(t, result)
-	if (outcome.err != nil) != forced || outcome.stopped != forced || outcome.cleanups != 1 {
-		t.Fatalf("シャットダウン (forced = %t) の結果 = %+v, 1 回の後片付けと強制時のみのシグナル処理停止を期待しました", forced, outcome)
+	wantCleanups := 1
+	if forced {
+		wantCleanups = 0 // 接続を閉じた後もハンドラはまだ実行中である.
+	}
+	if (outcome.err != nil) != forced || outcome.stopped != forced || outcome.cleanups != wantCleanups {
+		t.Fatalf("終了処理 (forced = %t) が %+v でした. 期待値は後処理 %d 回と, 強制終了時のみシグナル処理が停止することです", forced, outcome, wantCleanups)
 	}
 }
 
@@ -179,5 +204,40 @@ func await[T any](t *testing.T, ch <-chan T) T {
 		t.Fatal("サーバの待機がタイムアウトしました")
 		var zero T
 		return zero
+	}
+}
+
+func TestCleanupError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		force bool
+	}{{"graceful", false}, {"forced", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := listenForTest(t)
+			signals := make(chan os.Signal, 2)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			defer close(release)
+			stopped := make(chan struct{})
+			result := make(chan error, 1)
+			closeErr := errors.New("後処理に失敗しました")
+			go func() {
+				result <- serve(listener, http.NotFoundHandler(), signals, func() { close(stopped) }, func() error {
+					close(entered)
+					<-release
+					return closeErr
+				}, log.New(io.Discard, "", 0))
+			}()
+			signals <- os.Interrupt
+			await(t, entered)
+			if tc.force {
+				signals <- os.Interrupt
+				await(t, stopped)
+			}
+			release <- struct{}{}
+			if err := await(t, result); !errors.Is(err, closeErr) {
+				t.Fatalf("serve が %v でした. 期待値は後処理のエラーです", err)
+			}
+		})
 	}
 }
