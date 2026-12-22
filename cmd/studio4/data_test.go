@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -31,5 +32,19 @@ func TestDefaultDataDir(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", "")
 	if _, err := defaultDataDir("windows"); err == nil {
 		t.Fatal("LOCALAPPDATA がない場合はエラーが発生するはずです")
+	}
+}
+
+func TestResolveRelativeDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative := filepath.Join("data", "subdir")
+	want := filepath.Join(dir, relative)
+	got, err := resolveDataDir(relative)
+	if err != nil || got != want || !filepath.IsAbs(got) {
+		t.Fatalf("resolveDataDir(%q) = %q, %v, want %q", relative, got, err, want)
 	}
 }

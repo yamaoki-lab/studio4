@@ -72,6 +72,9 @@ func TestCleanupWaitsForActiveResponse(t *testing.T) {
 		w.(http.Flusher).Flush()
 		// Shutdown は最初にリスナを閉じるため, Shutdown より前に実行される cleanup から見ると, このハンドラは必ず未完了の状態である.
 		<-listener.closed
+		// RegisterOnShutdown のコールバックも, リスナが閉じた後に実行される.
+		// 早すぎる cleanup を検知できるよう, 応答を十分な時間だけ処理中のままにしておく.
+		time.Sleep(150 * time.Millisecond)
 		finished.Store(true)
 	})
 	signals := make(chan os.Signal, 2)
