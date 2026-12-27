@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,9 +11,21 @@ import (
 
 func TestSiteHandler(t *testing.T) {
 	const immutable = "public, max-age=31536000, immutable"
+	// オペレーティングシステムが別のタイプを登録していることがある.
+	for _, extension := range []string{".css", ".html", ".js", ".svg", ".wasm"} {
+		registered := mime.TypeByExtension(extension)
+		register := func(contentType string) {
+			if err := mime.AddExtensionType(extension, contentType); err != nil {
+				t.Error(err)
+			}
+		}
+		register("application/octet-stream")
+		t.Cleanup(func() { register(registered) })
+	}
 	handler := siteHandler(fstest.MapFS{
 		"index.html":            {Data: []byte("<!doctype html>")},
 		"favicon.svg":           {Data: []byte("<svg/>")},
+		"assets/index-abc.css":  {Data: []byte("a{}")},
 		"assets/index-abc.js":   {Data: []byte("export {}")},
 		"assets/session-1.wasm": {Data: []byte("\x00asm")},
 	})
@@ -25,6 +38,7 @@ func TestSiteHandler(t *testing.T) {
 		{"GET", "/", 200, "no-cache", "text/html", "<!doctype html>"},
 		{"HEAD", "/", 200, "no-cache", "text/html", ""},
 		{"GET", "/favicon.svg", 200, "no-cache", "image/svg+xml", "<svg/>"},
+		{"GET", "/assets/index-abc.css", 200, immutable, "text/css", "a{}"},
 		{"GET", "/assets/index-abc.js", 200, immutable, "text/javascript", "export {}"},
 		{"HEAD", "/assets/index-abc.js", 200, immutable, "text/javascript", ""},
 		{"GET", "/assets/session-1.wasm", 200, immutable, "application/wasm", "\x00asm"},

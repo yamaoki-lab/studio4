@@ -14,6 +14,16 @@ import (
 // web/compress.ts が書き出すファイルを小さい順に並べたもの.
 var siteEncodings = []struct{ coding, suffix string }{{"br", ".br"}, {"gzip", ".gz"}}
 
+// mime.TypeByExtension は Windows のレジストリなど, オペレーティングシステムに登録されたタイプを優先する.
+// ブラウザはタイプが誤っているスクリプトとスタイルシートを拒否する.
+var siteTypes = map[string]string{
+	".css":  "text/css; charset=utf-8",
+	".html": "text/html; charset=utf-8",
+	".js":   "text/javascript; charset=utf-8",
+	".svg":  "image/svg+xml",
+	".wasm": "application/wasm",
+}
+
 // siteHandler は埋め込みフロントエンドを配信し, files が nil の場合はプロダクト名とバージョンを配信する.
 func siteHandler(files fs.FS) http.Handler {
 	if files == nil {
@@ -40,8 +50,12 @@ func siteHandler(files fs.FS) http.Handler {
 			// これらのファイルをキャッシュから再利用できるときにのみダウンロードの進捗を表示するため, Vary: Origin を追加してはならない.
 			header.Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
+		contentType := siteTypes[path.Ext(name)]
+		if contentType == "" {
+			contentType = mime.TypeByExtension(path.Ext(name))
+		}
 		// http.ServeContent は圧縮されたバイト列のタイプを判定してしまう.
-		if contentType := mime.TypeByExtension(path.Ext(name)); contentType != "" {
+		if contentType != "" {
 			header.Set("Content-Type", contentType)
 			for _, encoding := range siteEncodings {
 				compressed, err := fs.ReadFile(files, name+encoding.suffix)
