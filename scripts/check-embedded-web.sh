@@ -49,4 +49,11 @@ curl -fsS --max-time 10 -D "$work/headers" -o "$work/script.js" "$url$script" ||
 cmp "$work/script.js" "web/dist$script" || fail "$script が web/dist と異なります"
 grep -qi '^cache-control:.*immutable' "$work/headers" || fail "$script が immutable ではありません"
 
+for coding in br gzip; do
+	curl -fsS --max-time 10 -H "Accept-Encoding: $coding" -D "$work/headers" -o "$work/script.$coding" "$url$script" || fail "GET $script ($coding)"
+	grep -qi "^content-encoding: $coding" "$work/headers" || fail "$script が $coding として送信されていません"
+done
+cmp "$work/script.br" "web/dist$script.br" || fail "$script.br が web/dist と異なります"
+gzip -dc "$work/script.gzip" | cmp - "web/dist$script" || fail "$script.gz が $script と一致しません"
+
 printf '埋め込みフロントエンドは正しく配信されています.\n'

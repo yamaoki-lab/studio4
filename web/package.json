@@ -7,8 +7,8 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src vite.config.ts",
-    "build": "vite build"
+    "lint": "oxlint src compress.ts vite.config.ts",
+    "build": "vite build && node compress.ts"
   },
   "dependencies": {
     "@react-spectrum/s2": "1.8.2",
