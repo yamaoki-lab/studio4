@@ -41,3 +41,6 @@ go.work.sum
 # Web の依存関係とビルド出力
 /web/node_modules/
 /web/dist/
+
+# 開発用のローカルアプリ
+/web/local-apps.ts

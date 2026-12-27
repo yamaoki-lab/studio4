@@ -5,6 +5,8 @@ set -eu
 step='locate repository'
 trap 'status=$?; if [ "$status" -ne 0 ]; then printf "Failed: %s\n" "$step" >&2; fi' 0
 unset CDPATH
+# CI には go.work がなく, `go tool -modfile` は go.work と一緒には動作しない.
+export GOWORK=off
 cd "$(dirname "$0")/.."
 
 run() {
