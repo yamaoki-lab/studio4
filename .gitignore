@@ -35,6 +35,9 @@ go.work.sum
 # Personal Claude Code rules
 .claude/rules/personal/
 
+# go build ./cmd/studio4
+/studio4
+
 # Web の依存関係とビルド出力
 /web/node_modules/
 /web/dist/
