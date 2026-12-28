@@ -64,6 +64,14 @@ jobs:
           linter=$(go tool -modfile=tools/golangci-lint/go.mod -n golangci-lint)
           GOOS=windows "$linter" run
       - run: go test ${{ matrix.race }} ./...
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: matrix.os == 'windows-latest'
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - name: Windows 上でリンクをテストする
+        if: matrix.os == 'windows-latest'
+        run: node --test web/local-packages.test.ts
 
   web:
     runs-on: ubuntu-26.04
@@ -83,6 +91,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - run: pnpm test
       - run: pnpm build
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

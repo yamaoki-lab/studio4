@@ -6,8 +6,11 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "vite",
+    "link:local": "node local-packages.ts",
+    "unlink:local": "node local-packages.ts --undo && pnpm install --frozen-lockfile",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src compress.ts vite.config.ts",
+    "lint": "oxlint",
+    "test": "node --test",
     "build": "vite build && node compress.ts"
   },
   "dependencies": {

@@ -15,5 +15,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "compress.ts", "vite.config.ts"]
+  "include": ["src", "*.ts"]
 }
