@@ -84,3 +84,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm build
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod # yamaoki-lint:ignore
+      - name: 埋め込みフロントエンドを確認する
+        run: ../scripts/check-embedded-web.sh

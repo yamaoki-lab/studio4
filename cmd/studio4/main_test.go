@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -25,7 +26,7 @@ func TestDefaultListen(t *testing.T) {
 func TestRunOccupiedPort(t *testing.T) {
 	listener := listenForTest(t)
 	dataDir := filepath.Join(t.TempDir(), "data")
-	err := run(listener.Addr().String(), dataDir, io.Discard, log.New(io.Discard, "", 0), make(chan os.Signal, 2))
+	err := run(listener.Addr().String(), dataDir, http.NotFoundHandler(), io.Discard, log.New(io.Discard, "", 0), make(chan os.Signal, 2))
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "listen" {
 		t.Fatalf("使用中ポートでの実行 = %v, 待受エラーを期待しました", err)
@@ -102,7 +103,7 @@ func runForTest(t *testing.T, address, dataDir string) (chanWriter, chan<- os.Si
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		result <- run(address, dataDir, output, log.New(io.Discard, "", 0), signals)
+		result <- run(address, dataDir, rootHandler(buildVersion()), output, log.New(io.Discard, "", 0), signals)
 	}()
 	t.Cleanup(func() {
 		select {

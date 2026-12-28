@@ -20,6 +20,24 @@ import (
 // 新しい SQLite データベースを開く処理は, 低速なディスクでは数秒かかることがある.
 const testTimeout = 30 * time.Second
 
+func TestServerTimeouts(t *testing.T) {
+	servers := make(chan *http.Server, 1)
+	url, signals, result := serveForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		servers <- r.Context().Value(http.ServerContextKey).(*http.Server)
+	})
+	requestBody(t, url)
+	server := await(t, servers)
+	if server.ReadHeaderTimeout <= 0 {
+		t.Errorf("ReadHeaderTimeout は %v ですが, 上限が必要です", server.ReadHeaderTimeout)
+	}
+	// どちらの上限も, 終了しないストリームや大きな転送を途中で切断してしまう.
+	if server.ReadTimeout != 0 || server.WriteTimeout != 0 {
+		t.Errorf("ReadTimeout は %v, WriteTimeout は %v ですが, 上限がないことが必要です", server.ReadTimeout, server.WriteTimeout)
+	}
+	signals <- os.Interrupt
+	checkShutdown(t, result, false)
+}
+
 func TestShutdownEndsStream(t *testing.T) {
 	url, signals, result := serveForTest(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ready\n")

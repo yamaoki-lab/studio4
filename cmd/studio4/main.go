@@ -15,6 +15,8 @@ import (
 	"syscall"
 
 	"github.com/yamaoki-lab/lyell/server"
+
+	"github.com/yamaoki-lab/studio4/web"
 )
 
 const defaultListen = ":3579"
@@ -24,13 +26,13 @@ func main() {
 	dataDir := flag.String("data", "", "データディレクトリ (既定値は OS のユーザデータディレクトリ)")
 	flag.Parse()
 
-	if err := run(*address, *dataDir, os.Stdout, log.Default(), make(chan os.Signal, 2)); err != nil {
+	if err := run(*address, *dataDir, siteHandler(web.Files()), os.Stdout, log.Default(), make(chan os.Signal, 2)); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(address, dataDir string, output io.Writer, logger *log.Logger, signals chan os.Signal) error {
+func run(address, dataDir string, site http.Handler, output io.Writer, logger *log.Logger, signals chan os.Signal) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("%s での待ち受けに失敗しました: %w", address, err)
@@ -59,7 +61,7 @@ func run(address, dataDir string, output io.Writer, logger *log.Logger, signals 
 		return fmt.Errorf("データディレクトリの Lyell を開けませんでした: %w", err)
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/", rootHandler(buildVersion()))
+	mux.Handle("/", site)
 	srv.Register(mux)
 
 	_, _ = fmt.Fprintf(output, "データディレクトリ: %s\n", dataDir)
